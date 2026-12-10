@@ -6,6 +6,7 @@ import { COMPLETION_PHRASES } from './completionPhrases';
 import { useWorkoutStore } from '../store/workoutStore';
 import type { Workout } from '../model/types';
 import * as historyStorage from '../../../shared/storage/historyStorage';
+import { piperEngine } from '../../../shared/tts';
 
 // ── Mocked usePlayerState (for the original rerender-dedup test) ──
 
@@ -503,5 +504,84 @@ describe('WorkoutPlayer', () => {
     expect(vi.mocked(historyStorage.upsertRecord).mock.calls[1][0].completedAt).toBe('2026-03-22T10:05:00.000Z');
     expect(vi.mocked(historyStorage.upsertRecord).mock.calls[1][0].durationSeconds).toBe(3);
     vi.useRealTimers();
+  });
+
+  // ── Sound covers voice ──
+
+  describe('sound button', () => {
+    beforeEach(() => {
+      vi.spyOn(piperEngine, 'updateSettings').mockImplementation(() => {});
+      vi.spyOn(piperEngine, 'stop').mockImplementation(() => {});
+    });
+
+    it('never shows voice loading inside the workout', () => {
+      const snapshot = piperEngine.getSnapshot();
+      vi.spyOn(piperEngine, 'getSnapshot').mockReturnValue({
+        ...snapshot,
+        settings: { ...snapshot.settings, enabled: true },
+        status: 'loading',
+      });
+      mockPlayerState();
+      renderPlayer();
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.queryByText(/голоса/)).not.toBeInTheDocument();
+    });
+
+    it('shows that the exercise announcement is being prepared', () => {
+      const snapshot = piperEngine.getSnapshot();
+      vi.spyOn(piperEngine, 'getSnapshot').mockReturnValue({
+        ...snapshot,
+        settings: { ...snapshot.settings, enabled: true },
+        status: 'ready',
+        preparingSpeech: true,
+      });
+      mockPlayerState({ state: { phase: 'reading', exerciseIndex: 0, readingSecondsLeft: 5 } });
+      renderPlayer();
+      expect(screen.getByText('Озвучка готовится…')).toBeInTheDocument();
+      // Значок на кнопке звука: она есть в любой раскладке и не меняет размер
+      expect(screen.getByRole('button', { name: 'Выключить звук' })).toHaveAttribute('aria-busy', 'true');
+    });
+
+    it('keeps the sound button idle when nothing is being prepared', () => {
+      const snapshot = piperEngine.getSnapshot();
+      vi.spyOn(piperEngine, 'getSnapshot').mockReturnValue({
+        ...snapshot,
+        settings: { ...snapshot.settings, enabled: true },
+        status: 'ready',
+        preparingSpeech: false,
+      });
+      mockPlayerState({ state: { phase: 'reading', exerciseIndex: 0, readingSecondsLeft: 5 } });
+      renderPlayer();
+      expect(screen.getByRole('button', { name: 'Выключить звук' })).not.toHaveAttribute('aria-busy');
+      expect(screen.queryByText('Озвучка готовится…')).not.toBeInTheDocument();
+    });
+
+    it('shows that the title is being prepared on an exercise without description', () => {
+      const snapshot = piperEngine.getSnapshot();
+      vi.spyOn(piperEngine, 'getSnapshot').mockReturnValue({
+        ...snapshot,
+        settings: { ...snapshot.settings, enabled: true },
+        status: 'ready',
+        preparingSpeech: true,
+      });
+      mockPlayerState();
+      renderPlayer();
+      expect(screen.getByRole('button', { name: 'Выключить звук' })).toHaveAttribute('aria-busy', 'true');
+    });
+
+    it('has no separate voice button or V hotkey', () => {
+      mockPlayerState();
+      renderPlayer();
+      expect(screen.queryByRole('button', { name: /озвучку/ })).not.toBeInTheDocument();
+      fireEvent.keyDown(window, { code: 'KeyV' });
+      expect(piperEngine.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('muting also silences the voice', () => {
+      mockPlayerState();
+      renderPlayer();
+      fireEvent.click(screen.getByRole('button', { name: 'Выключить звук' }));
+      expect(piperEngine.stop).toHaveBeenCalled();
+    });
   });
 });

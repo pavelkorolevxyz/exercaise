@@ -218,4 +218,12 @@ describe('WorkoutList', () => {
     // We can't easily check CSS classes with CSS modules, but we verify it renders
     expect(cards.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('opens the settings screen from the header, next to the info button', () => {
+    renderWithRouter();
+    expect(screen.queryByLabelText('Голосовая озвучка')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Настройки' }));
+    expect(screen.getByRole('switch', { name: /Озвучка голосом/ })).toBeInTheDocument();
+  });
 });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Exercise, Workout } from './types';
 import * as sound from '../../../shared/sound/SoundCue';
+import * as voice from './voiceCoach';
 
 export type Phase = 'reading' | 'countdown' | 'exercise' | 'rest' | 'complete';
 export type TempoPhase = 'to' | 'hold' | 'from';
@@ -26,6 +27,47 @@ function getTempoLabel(phase: TempoPhase, exercise?: Exercise): string {
 }
 
 const RING_COMPLETE_DELAY = 400;
+
+/**
+ * Tempo phases shorter than this don't wait for the voice: a new cue interrupts
+ * the previous one so fast reps keep their rhythm.
+ */
+export const FAST_PHASE_SECONDS = 3;
+
+/** Safety cap so a stuck synthesis can never freeze the workout. */
+export const MAX_SPEECH_WAIT_MS = 30_000;
+
+/**
+ * How a countdown waits for speech:
+ * - none: never waits (fast phases)
+ * - end: the phase doesn't finish until speech ends
+ * - ticks: every second waits for the previous phrase (3-2-1 countdowns)
+ */
+type SpeechWait = 'none' | 'end' | 'ticks';
+
+function getTempoSpeechWait(exercise: Exercise, phase: TempoPhase): SpeechWait {
+  return getTempoSeconds(exercise, phase) >= FAST_PHASE_SECONDS ? 'end' : 'none';
+}
+
+/** Says «Половина», «Осталось десять секунд» and 3-2-1 during a long hold. */
+function holdAnnouncer(total: number): (secondsLeft: number) => boolean {
+  return (secondsLeft) => {
+    const note = voice.getTimeNote(total, secondsLeft, 'hold');
+    if (note) return voice.speakTimeNote(note);
+    if (total >= voice.HOLD_COUNTDOWN_MIN_SECONDS && secondsLeft <= 3) {
+      return voice.speakCountdown(secondsLeft);
+    }
+    return false;
+  };
+}
+
+/** Says «Осталось десять секунд» during a long rest (3-2-1 is handled separately). */
+function restAnnouncer(total: number): (secondsLeft: number) => boolean {
+  return (secondsLeft) => {
+    const note = voice.getTimeNote(total, secondsLeft, 'rest');
+    return note ? voice.speakTimeNote(note) : false;
+  };
+}
 
 export function getReadingSeconds(description?: string): number {
   if (!description || description.length === 0) return 0;
@@ -73,9 +115,10 @@ export function usePlayerState(workout: Workout) {
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const generationRef = useRef(0);
+  const speechWaitCancelRef = useRef<(() => void) | null>(null);
   const startTempoPhaseRef = useRef<(exIdx: number, setIdx: number, repIdx: number, tp: TempoPhase) => void>(() => {});
   const completeRepRef = useRef<(exIdx: number, setIdx: number, repIdx: number) => void>(() => {});
-  const startRestRef = useRef<(currentExIdx: number, nextSetIdx: number, nextExIdx?: number) => void>(() => {});
+  const startRestRef = useRef<(currentExIdx: number, nextSetIdx: number, nextExIdx?: number, voiceHandledRest?: boolean) => void>(() => {});
   const startExerciseRef = useRef<(exIdx: number, silent?: boolean) => void>(() => {});
   const startCountdownBeforeExerciseRef = useRef<(exIdx: number) => void>(() => {});
 
@@ -86,6 +129,7 @@ export function usePlayerState(workout: Workout) {
       if (timerRef.current) clearInterval(timerRef.current);
       generationRef.current += 1;
       sound.cancelPending();
+      voice.stopSpeech();
     };
   }, []);
 
@@ -94,7 +138,41 @@ export function usePlayerState(workout: Workout) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
+    if (speechWaitCancelRef.current) {
+      speechWaitCancelRef.current();
+      speechWaitCancelRef.current = null;
+    }
     generationRef.current += 1;
+  }, []);
+
+  /**
+   * Run `fn` once the voice finishes the current phrase (immediately if silent).
+   * Cancelled by clearTimer (pause, skip, navigation).
+   */
+  const afterSpeech = useCallback((fn: () => void) => {
+    if (!voice.isSpeaking()) {
+      fn();
+      return;
+    }
+    const gen = generationRef.current;
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: () => void = () => {};
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+      unsubscribe();
+      speechWaitCancelRef.current = null;
+      if (generationRef.current === gen) fn();
+    };
+    speechWaitCancelRef.current = () => {
+      settled = true;
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+      unsubscribe();
+    };
+    unsubscribe = voice.onSpeechEnd(finish);
+    if (!settled) timeoutId = setTimeout(finish, MAX_SPEECH_WAIT_MS);
   }, []);
 
   const safeTimeout = useCallback((fn: () => void, ms: number) => {
@@ -109,8 +187,18 @@ export function usePlayerState(workout: Workout) {
     field: 'tempoSecondsLeft' | 'restSecondsLeft' | 'readingSecondsLeft' | 'countdownSecondsLeft';
     onZero: (state: PlayerState) => void;
     tickSound?: boolean;
+    countdownVoice?: boolean;
+    speechWait?: SpeechWait;
+    /** Speaks a progress note for this second; returns true if something was said. */
+    announce?: (secondsLeft: number) => boolean;
+    /** Don't count seconds while the voice is still synthesizing the phrase it is about to say. */
+    waitWhilePreparing?: boolean;
   }) => {
-    timerRef.current = setInterval(() => {
+    const speechWait = config.speechWait ?? 'none';
+    let preparingWaitedMs = 0;
+
+    /** One elapsed second. Returns true when the countdown has finished. */
+    const tick = (): boolean => {
       const current = stateRef.current;
       if (current.phase === 'exercise' || current.phase === 'rest') {
         elapsedSecondsRef.current += 1;
@@ -119,12 +207,51 @@ export function usePlayerState(workout: Workout) {
         clearTimer();
         setState((s) => ({ ...s, [config.field]: 0 }));
         config.onZero(current);
+        return true;
       } else {
-        if (config.tickSound) sound.secondTick();
-        setState((s) => ({ ...s, [config.field]: s[config.field] - 1 }));
+        const nextVal = current[config.field] - 1;
+        if (config.announce?.(nextVal)) {
+          // A progress note replaces the tick for this second
+        } else if (config.countdownVoice && nextVal >= 1 && nextVal <= 3) {
+          if (!voice.speakCountdown(nextVal) && config.tickSound) {
+            sound.secondTick();
+          }
+        } else if (config.tickSound) {
+          sound.secondTick();
+        }
+        setState((s) => ({ ...s, [config.field]: nextVal }));
+        return false;
       }
-    }, 1000);
-  }, [clearTimer]);
+    };
+
+    const startInterval = () => {
+      timerRef.current = setInterval(() => {
+        if (
+          config.waitWhilePreparing &&
+          preparingWaitedMs < MAX_SPEECH_WAIT_MS &&
+          voice.isPreparingSpeech()
+        ) {
+          // Текст на экране, а голос ещё не зазвучал: время не идёт
+          preparingWaitedMs += 1000;
+          return;
+        }
+        const atZero = stateRef.current[config.field] <= 1;
+        const mustWait = speechWait === 'ticks' || (speechWait === 'end' && atZero);
+        if (mustWait && voice.isSpeaking()) {
+          // Hold the timer until the phrase is finished, then count this second
+          if (timerRef.current) clearInterval(timerRef.current);
+          timerRef.current = null;
+          afterSpeech(() => {
+            if (!tick()) startInterval();
+          });
+          return;
+        }
+        tick();
+      }, 1000);
+    };
+
+    startInterval();
+  }, [clearTimer, afterSpeech]);
 
   const startTempoPhase = useCallback(
     (exIdx: number, setIdx: number, repIdx: number, tp: TempoPhase) => {
@@ -142,11 +269,20 @@ export function usePlayerState(workout: Workout) {
         return;
       }
 
+      // «Половина», «Последнее», «Последний подход» ride along with the cue that starts the rep
+      const note = tp === voice.firstActivePhase(ex) ? voice.getProgressNote(ex, setIdx, repIdx) : null;
+      const noteArgs: [string] | [] = note ? [note] : [];
+      let spokeNote = false;
+
       if (hasTempo(ex)) {
         const isStatic = ex.tempo!.to === 0 && ex.tempo!.from === 0;
-        sound.tempoPhase(tp, isStatic);
+        const spoke = voice.speakTempoPhase(tp, isStatic, ...noteArgs);
+        if (!spoke) sound.tempoPhase(tp, isStatic);
+        spokeNote = spoke && !!note;
       } else if (tp === 'to') {
-        sound.repTick(repIdx / Math.max(1, ex.repeatCount - 1));
+        const spoke = voice.speakRepCount(repIdx + 1, ...noteArgs);
+        if (!spoke) sound.repTick(repIdx / Math.max(1, ex.repeatCount - 1));
+        spokeNote = spoke && !!note;
       }
 
       setState((s) => ({
@@ -163,6 +299,9 @@ export function usePlayerState(workout: Workout) {
       startCountdown({
         field: 'tempoSecondsLeft',
         tickSound: true,
+        // Even a fast phase waits once for a progress note, so it is heard in full
+        speechWait: spokeNote ? 'end' : getTempoSpeechWait(ex, tp),
+        announce: holdAnnouncer(seconds),
         onZero: () => {
           const next = nextTempoPhase(tp);
           if (next) {
@@ -188,16 +327,28 @@ export function usePlayerState(workout: Workout) {
       } else {
         const nextSet = setIdx + 1;
         if (nextSet < ex.setCount) {
-          sound.setComplete();
-          startRestRef.current(exIdx, nextSet);
+          if (ex.restSeconds > 0) {
+            const voiceHandledRest = voice.speakRestStart();
+            if (!voiceHandledRest) sound.setComplete();
+            startRestRef.current(exIdx, nextSet, undefined, voiceHandledRest);
+          } else {
+            if (!voice.speakSetComplete()) sound.setComplete();
+            startRestRef.current(exIdx, nextSet);
+          }
         } else {
           const nextEx = exIdx + 1;
           if (nextEx < exercises.length) {
-            sound.setComplete();
-            startRestRef.current(exIdx, -1, nextEx);
+            if (ex.restSeconds > 0) {
+              const voiceHandledRest = voice.speakRestStart();
+              if (!voiceHandledRest) sound.setComplete();
+              startRestRef.current(exIdx, -1, nextEx, voiceHandledRest);
+            } else {
+              if (!voice.speakSetComplete()) sound.setComplete();
+              startRestRef.current(exIdx, -1, nextEx);
+            }
           } else {
             clearTimer();
-            sound.workoutComplete();
+            if (!voice.speakWorkoutComplete()) sound.workoutComplete();
             setState((s) => ({ ...s, phase: 'complete' }));
           }
         }
@@ -209,21 +360,24 @@ export function usePlayerState(workout: Workout) {
   useEffect(() => { completeRepRef.current = completeRep; }, [completeRep]);
 
   const startRest = useCallback(
-    (currentExIdx: number, nextSetIdx: number, nextExIdx?: number) => {
+    (currentExIdx: number, nextSetIdx: number, nextExIdx?: number, voiceHandledRest = false) => {
       clearTimer();
       const ex = exercises[currentExIdx];
       const restSec = ex.restSeconds;
 
       if (restSec <= 0) {
+        // Let "Подход завершён" finish before the next set or exercise starts
         if (nextExIdx !== undefined) {
-          safeTimeout(() => startExerciseRef.current(nextExIdx), 0);
+          safeTimeout(() => afterSpeech(() => startExerciseRef.current(nextExIdx)), 0);
         } else {
-          safeTimeout(() => startTempoPhaseRef.current(currentExIdx, nextSetIdx, 0, 'to'), 0);
+          safeTimeout(() => afterSpeech(() => startTempoPhaseRef.current(currentExIdx, nextSetIdx, 0, 'to')), 0);
         }
         return;
       }
 
-      sound.restStart();
+      if (!voiceHandledRest && !voice.speakRestStart()) {
+        sound.restStart();
+      }
 
       setState((s) => ({
         ...s,
@@ -237,6 +391,9 @@ export function usePlayerState(workout: Workout) {
       startCountdown({
         field: 'restSecondsLeft',
         tickSound: true,
+        countdownVoice: true,
+        speechWait: 'ticks',
+        announce: restAnnouncer(restSec),
         onZero: () => {
           if (nextExIdx !== undefined) {
             safeTimeout(() => startExerciseRef.current(nextExIdx), RING_COMPLETE_DELAY);
@@ -246,7 +403,7 @@ export function usePlayerState(workout: Workout) {
         },
       });
     },
-    [exercises, clearTimer, safeTimeout, startCountdown],
+    [exercises, clearTimer, safeTimeout, startCountdown, afterSpeech],
   );
 
   useEffect(() => { startRestRef.current = startRest; }, [startRest]);
@@ -256,7 +413,9 @@ export function usePlayerState(workout: Workout) {
   const startCountdownBeforeExercise = useCallback(
     (exIdx: number) => {
       clearTimer();
-      sound.secondTick();
+      if (!voice.speakCountdown(COUNTDOWN_SECONDS)) {
+        sound.secondTick();
+      }
       setState((s) => ({
         ...s,
         phase: 'countdown',
@@ -270,6 +429,8 @@ export function usePlayerState(workout: Workout) {
       startCountdown({
         field: 'countdownSecondsLeft',
         tickSound: true,
+        countdownVoice: true,
+        speechWait: 'ticks',
         onZero: () => {
           safeTimeout(() => startTempoPhaseRef.current(exIdx, 0, 0, 'to'), 0);
         },
@@ -280,6 +441,15 @@ export function usePlayerState(workout: Workout) {
 
   useEffect(() => { startCountdownBeforeExerciseRef.current = startCountdownBeforeExercise; }, [startCountdownBeforeExercise]);
 
+  /** Синтезируем объявление следующего упражнения, пока идёт текущее. Текущее уже стоит в очереди первым. */
+  const prepareNext = useCallback(
+    (exIdx: number) => {
+      const nextEx = exercises[exIdx + 1];
+      if (nextEx) voice.prepareExercise(nextEx);
+    },
+    [exercises],
+  );
+
   const startExercise = useCallback(
     (exIdx: number, silent = false) => {
       const ex = exercises[exIdx];
@@ -287,7 +457,9 @@ export function usePlayerState(workout: Workout) {
 
       if (readingSecs > 0) {
         clearTimer();
-        if (!silent) sound.exerciseStart();
+        const spoke = voice.speakExercise(ex);
+        prepareNext(exIdx);
+        if (!silent && !spoke) sound.exerciseStart();
         setState((s) => ({
           ...s,
           phase: 'reading',
@@ -300,22 +472,28 @@ export function usePlayerState(workout: Workout) {
 
         startCountdown({
           field: 'readingSecondsLeft',
+          speechWait: 'end',
+          waitWhilePreparing: true,
           onZero: () => {
             safeTimeout(() => startCountdownBeforeExerciseRef.current(exIdx), 0);
           },
         });
       } else {
+        voice.speakExercise(ex);
+        prepareNext(exIdx);
         setState((s) => ({
           ...s,
           exerciseIndex: exIdx,
           setIndex: 0,
           repIndex: 0,
           tempoPhase: 'to',
+          tempoSecondsLeft: getTempoSeconds(ex, 'to'),
         }));
-        safeTimeout(() => startTempoPhaseRef.current(exIdx, 0, 0, 'to'), 300);
+        // Start the first rep once the title has been spoken
+        safeTimeout(() => afterSpeech(() => startTempoPhaseRef.current(exIdx, 0, 0, 'to')), 300);
       }
     },
-    [exercises, clearTimer, safeTimeout, startCountdown],
+    [exercises, clearTimer, safeTimeout, startCountdown, afterSpeech, prepareNext],
   );
 
   useEffect(() => { startExerciseRef.current = startExercise; }, [startExercise]);
@@ -323,6 +501,7 @@ export function usePlayerState(workout: Workout) {
   // Public actions
   const startFromExercise = useCallback((fromIndex: number) => {
     clearTimer();
+    voice.stopSpeech();
     elapsedSecondsRef.current = 0;
     sessionStartRef.current = new Date().toISOString();
     startExerciseRef.current(fromIndex, true);
@@ -331,6 +510,11 @@ export function usePlayerState(workout: Workout) {
   const start = useCallback(() => {
     startFromExercise(0);
   }, [startFromExercise]);
+
+  const stop = useCallback(() => {
+    clearTimer();
+    voice.stopSpeech();
+  }, [clearTimer]);
 
   /** Resume the timer for the current phase after a pause */
   const resumeTimer = useCallback((prev: PlayerState) => {
@@ -343,6 +527,8 @@ export function usePlayerState(workout: Workout) {
     if (prev.phase === 'reading') {
       startCountdown({
         field: 'readingSecondsLeft',
+        speechWait: 'end',
+        waitWhilePreparing: true,
         onZero: (p) => {
           safeTimeout(() => startCountdownBeforeExerciseRef.current(p.exerciseIndex), 0);
         },
@@ -351,6 +537,8 @@ export function usePlayerState(workout: Workout) {
       startCountdown({
         field: 'countdownSecondsLeft',
         tickSound: true,
+        countdownVoice: true,
+        speechWait: 'ticks',
         onZero: (p) => {
           safeTimeout(() => startTempoPhaseRef.current(p.exerciseIndex, 0, 0, 'to'), 0);
         },
@@ -359,6 +547,8 @@ export function usePlayerState(workout: Workout) {
       startCountdown({
         field: 'tempoSecondsLeft',
         tickSound: true,
+        speechWait: getTempoSpeechWait(exercises[prev.exerciseIndex], prev.tempoPhase),
+        announce: holdAnnouncer(getTempoSeconds(exercises[prev.exerciseIndex], prev.tempoPhase)),
         onZero: (p) => {
           const next = nextTempoPhase(p.tempoPhase!);
           if (next) {
@@ -372,6 +562,9 @@ export function usePlayerState(workout: Workout) {
       startCountdown({
         field: 'restSecondsLeft',
         tickSound: true,
+        countdownVoice: true,
+        speechWait: 'ticks',
+        announce: restAnnouncer(exercises[prev.exerciseIndex].restSeconds),
         onZero: (p) => {
           const ex = exercises[p.exerciseIndex];
           const nextSet = p.setIndex + 1;
@@ -382,7 +575,7 @@ export function usePlayerState(workout: Workout) {
             if (nextEx < exercises.length) {
               safeTimeout(() => startExerciseRef.current(nextEx), 0);
             } else {
-              sound.workoutComplete();
+              if (!voice.speakWorkoutComplete()) sound.workoutComplete();
               setState((s) => ({ ...s, phase: 'complete', restSecondsLeft: 0 }));
             }
           }
@@ -399,12 +592,14 @@ export function usePlayerState(workout: Workout) {
       resumeTimer(prev);
     } else {
       clearTimer();
+      voice.stopSpeech();
       setState((s) => ({ ...s, isPaused: true }));
     }
   }, [clearTimer, resumeTimer]);
 
   const skip = useCallback(() => {
     clearTimer();
+    voice.stopSpeech();
 
     const { exerciseIndex: exIdx, setIndex: setIdx, phase } = stateRef.current;
     const ex = exercises[exIdx];
@@ -420,7 +615,7 @@ export function usePlayerState(workout: Workout) {
         if (nextEx < exercises.length) {
           startRestRef.current(exIdx, -1, nextEx);
         } else {
-          sound.workoutComplete();
+          if (!voice.speakWorkoutComplete()) sound.workoutComplete();
           setState((s) => ({ ...s, phase: 'complete' }));
         }
       }
@@ -433,7 +628,7 @@ export function usePlayerState(workout: Workout) {
         if (nextEx < exercises.length) {
           startExerciseRef.current(nextEx, true);
         } else {
-          sound.workoutComplete();
+          if (!voice.speakWorkoutComplete()) sound.workoutComplete();
           setState((s) => ({ ...s, phase: 'complete' }));
         }
       }
@@ -442,17 +637,19 @@ export function usePlayerState(workout: Workout) {
 
   const prevExercise = useCallback(() => {
     clearTimer();
+    voice.stopSpeech();
     const prevIdx = Math.max(0, stateRef.current.exerciseIndex - 1);
     startExerciseRef.current(prevIdx, true);
   }, [clearTimer]);
 
   const nextExercise = useCallback(() => {
     clearTimer();
+    voice.stopSpeech();
     const nextIdx = stateRef.current.exerciseIndex + 1;
     if (nextIdx < exercises.length) {
       startExerciseRef.current(nextIdx, true);
     } else {
-      sound.workoutComplete();
+      if (!voice.speakWorkoutComplete()) sound.workoutComplete();
       setState((s) => ({ ...s, phase: 'complete' }));
     }
   }, [exercises.length, clearTimer]);
@@ -462,11 +659,13 @@ export function usePlayerState(workout: Workout) {
     if (phase === 'reading' || phase === 'countdown') {
       if (exIdx > 0) {
         clearTimer();
+        voice.stopSpeech();
         startExerciseRef.current(exIdx - 1, true);
       }
       return;
     }
     clearTimer();
+    voice.stopSpeech();
     if (setIdx > 0) {
       startTempoPhaseRef.current(exIdx, setIdx - 1, 0, 'to');
     } else {
@@ -476,6 +675,7 @@ export function usePlayerState(workout: Workout) {
 
   const nextSet = useCallback(() => {
     clearTimer();
+    voice.stopSpeech();
     const { exerciseIndex: exIdx, setIndex: setIdx, phase } = stateRef.current;
     if (phase === 'reading' || phase === 'countdown') {
       startTempoPhaseRef.current(exIdx, 0, 0, 'to');
@@ -490,7 +690,7 @@ export function usePlayerState(workout: Workout) {
       if (nextEx < exercises.length) {
         startExerciseRef.current(nextEx, true);
       } else {
-        sound.workoutComplete();
+        if (!voice.speakWorkoutComplete()) sound.workoutComplete();
         setState((s) => ({ ...s, phase: 'complete' }));
       }
     }
@@ -499,6 +699,7 @@ export function usePlayerState(workout: Workout) {
   const goToExercise = useCallback((index: number) => {
     if (index >= 0 && index < exercises.length) {
       clearTimer();
+      voice.stopSpeech();
       startExerciseRef.current(index, true);
     }
   }, [exercises.length, clearTimer]);
@@ -544,7 +745,7 @@ export function usePlayerState(workout: Workout) {
         : null,
     actions: useMemo(() => ({
       start,
-      stop: clearTimer,
+      stop,
       startFromExercise,
       togglePause,
       skip,
@@ -553,6 +754,6 @@ export function usePlayerState(workout: Workout) {
       prevSet,
       nextSet,
       goToExercise,
-    }), [start, clearTimer, startFromExercise, togglePause, skip, prevExercise, nextExercise, prevSet, nextSet, goToExercise]),
+    }), [start, stop, startFromExercise, togglePause, skip, prevExercise, nextExercise, prevSet, nextSet, goToExercise]),
   };
 }

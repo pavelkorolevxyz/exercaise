@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router';
-import { Info, Sparkles, BarChart3 } from 'lucide-react';
+import { Info, Sparkles, BarChart3, Settings } from 'lucide-react';
 import { useWorkoutStore } from '../store/workoutStore';
 import { estimateDurationMinutes } from '../model/duration';
 import { Button, Card, Modal, ModalHeader, ModalTitle, ModalBody, ModalActions } from '../../../shared/ui';
@@ -9,6 +9,7 @@ import type { Workout } from '../model/types';
 import { CreateWorkoutModal } from './CreateWorkoutModal';
 import { ImportModal } from './ImportModal';
 import { StatsDashboard } from './StatsDashboard';
+import { SettingsModal } from './SettingsModal';
 import styles from './WorkoutList.module.css';
 
 function WorkoutCard({
@@ -45,6 +46,7 @@ export function WorkoutList() {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showInfoModal, setShowInfoModal] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [showHeatmap, setShowHeatmap] = useState(false);
   const scrollRef = useScrollIndicators();
 
@@ -74,6 +76,14 @@ export function WorkoutList() {
             onClick={() => setShowInfoModal(true)}
           >
             <Info size={16} />
+          </button>
+          <button
+            className={styles.headerAction}
+            aria-label="Настройки"
+            title="Настройки"
+            onClick={() => setShowSettings(true)}
+          >
+            <Settings size={16} />
           </button>
         </div>
       </div>
@@ -147,6 +157,8 @@ export function WorkoutList() {
           <Button onClick={() => setShowInfoModal(false)}>Закрыть</Button>
         </ModalActions>
       </Modal>
+
+      {showSettings && <SettingsModal open onClose={() => setShowSettings(false)} />}
 
       <Modal open={showHeatmap} onClose={() => setShowHeatmap(false)} size="wide">
         <ModalHeader>

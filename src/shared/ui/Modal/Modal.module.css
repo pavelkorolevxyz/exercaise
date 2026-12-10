@@ -3,7 +3,8 @@
   inset: 0;
   background: rgba(0, 0, 0, 0.6);
   display: flex;
-  align-items: center;
+  /* flex-start + margin:auto на модалке: высокая модалка не уезжает верхом за экран */
+  align-items: flex-start;
   justify-content: center;
   z-index: 100;
   padding: var(--space-xl);
@@ -25,6 +26,9 @@
   padding: var(--space-xl);
   width: 600px;
   max-width: 90vw;
+  /* Не выше окна: шапка и кнопки на месте, прокручивается только тело */
+  max-height: calc(100dvh - 2 * var(--space-xl));
+  margin: auto 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
@@ -55,6 +59,8 @@
 .body {
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
@@ -77,5 +83,11 @@
 
   .actions > *:last-child {
     margin-left: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .modal {
+    margin: 0;
   }
 }

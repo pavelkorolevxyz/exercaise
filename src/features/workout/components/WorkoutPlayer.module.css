@@ -5,6 +5,7 @@
 }
 
 .stage {
+  position: relative;
   flex: 1;
   display: flex;
   height: 100%;
@@ -53,6 +54,59 @@
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 4px var(--space-sm);
+}
+
+/* Голос синтезирует название или описание.
+   Висит в верхнем отступе плеера поверх раскладки, поэтому строки не двигаются. */
+.speechBadge {
+  display: none;
+  position: absolute;
+  top: 6px;
+  left: 20px;
+  z-index: 5;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+  color: rgba(255, 255, 255, 0.7);
+  pointer-events: none;
+  animation: speechBadgeIn 0.2s ease-out;
+}
+
+/* Текст влезает только в отступ 28px широкой раскладки и в полноэкранный режим.
+   В компактных раскладках подготовку показывает значок на кнопке звука. */
+@media (min-width: 800px) {
+  @container (min-height: 701px) {
+    .speechBadge {
+      display: inline-flex;
+    }
+  }
+}
+
+.fullscreen .speechBadge {
+  display: inline-flex;
+  top: 12px;
+  left: 60px;
+  font-size: 16px;
+}
+
+.speechSpin {
+  animation: speechSpin 1s linear infinite;
+}
+
+@keyframes speechSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes speechBadgeIn {
+  from {
+    opacity: 0;
+  }
 }
 
 /* Exercise name */

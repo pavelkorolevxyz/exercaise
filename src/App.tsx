@@ -3,6 +3,8 @@ import { Routes, Route, Outlet, useParams, useNavigate, useLocation } from 'reac
 import { ArrowLeft, Dumbbell, Play, Pencil, Trash2 } from 'lucide-react';
 import { useWorkoutStore } from './features/workout/store/workoutStore';
 import { warmup as warmupSound } from './shared/sound/SoundCue';
+import { warmupVoice } from './features/workout/model/voiceCoach';
+import { piperEngine } from './shared/tts';
 import { WorkoutList } from './features/workout/components/WorkoutList';
 import { ExerciseList } from './features/workout/components/ExerciseList';
 import { EditWorkoutModal } from './features/workout/components/EditWorkoutModal';
@@ -31,6 +33,7 @@ function ExercisePanel() {
 
   const handleExerciseClick = (index: number) => {
     warmupSound();
+    warmupVoice();
     setExerciseDrawerOpen(false);
     if (isPlaying) {
       navigate(`/workout/${id}/play?from=${index}`, { state: Date.now() });
@@ -92,7 +95,7 @@ function ExercisePanel() {
         </div>
         {!isPlaying && (
           <div className={styles.epFooter}>
-            <Button size="lg" fullWidth onClick={() => { warmupSound(); navigate(`/workout/${id}/play`); }}>
+            <Button size="lg" fullWidth onClick={() => { warmupSound(); warmupVoice(); navigate(`/workout/${id}/play`); }}>
               Начать
             </Button>
           </div>
@@ -115,7 +118,7 @@ function WorkoutReadyScreen() {
   return (
     <div className={styles.mainArea}>
       <div className={styles.placeholder}>
-        <Button size="lg" onClick={() => { warmupSound(); navigate(`/workout/${id}/play`); }}>
+        <Button size="lg" onClick={() => { warmupSound(); warmupVoice(); navigate(`/workout/${id}/play`); }}>
           <Play size={20} fill="currentColor" /> Начать
         </Button>
       </div>
@@ -143,6 +146,11 @@ export function App() {
   useEffect(() => {
     loadFromStorage();
   }, [loadFromStorage]);
+
+  // Модель голоса поднимается 1–2 секунды, начинаем сразу, а не при старте тренировки
+  useEffect(() => {
+    piperEngine.preload();
+  }, []);
 
   return (
     <Routes>

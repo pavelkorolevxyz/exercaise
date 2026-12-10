@@ -1,0 +1,182 @@
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.toggleRow {
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 2px solid var(--border);
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  transition: border-color var(--duration-fast);
+}
+
+@media (hover: hover) {
+  .toggleRow:hover {
+    border-color: var(--lime);
+  }
+}
+
+.toggleRowActive {
+  border-color: var(--lime);
+}
+
+.toggleInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.toggleTitle {
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--white);
+}
+
+.toggleDesc {
+  font-size: var(--text-sm);
+  color: var(--text-sec);
+  line-height: 1.35;
+}
+
+.switchTrack {
+  width: 44px;
+  height: 26px;
+  border-radius: 13px;
+  background: var(--border);
+  position: relative;
+  flex-shrink: 0;
+  transition: background var(--duration-fast);
+}
+
+.switchTrackOn {
+  background: var(--lime);
+}
+
+.switchThumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--white);
+  transition: transform var(--duration-fast), background var(--duration-fast);
+}
+
+.switchTrackOn .switchThumb {
+  transform: translateX(18px);
+  background: var(--bg);
+}
+
+/* Status banner */
+.statusBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.statusBoxError {
+  border-color: var(--coral);
+  background: var(--coral-g);
+}
+
+.statusRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.statusText {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--white);
+}
+
+.statusDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lime);
+  flex-shrink: 0;
+}
+
+.statusDotError {
+  background: var(--coral);
+}
+
+.progressTrack {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--lime);
+  border-radius: 3px;
+  transition: width 0.2s ease;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.sectionLabel {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  color: var(--text-sec);
+}
+
+.rate {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--space-xs, 4px) var(--space-sm);
+}
+
+.rate > .sectionLabel {
+  grid-column: 1 / -1;
+}
+
+.rate input {
+  width: 100%;
+  accent-color: var(--lime);
+}
+
+.rateValue {
+  min-width: 4.5ch;
+  text-align: right;
+  font-size: var(--text-sm);
+  color: var(--text-sec);
+  font-variant-numeric: tabular-nums;
+}

@@ -74,20 +74,27 @@ describe('StatsDashboard', () => {
   });
 
   it('shows tooltip with full duration on bar hover', () => {
-    vi.mocked(historyStorage.loadHistory).mockReturnValue([
-      makeRecord('2026-03-22', 1830), // 30 min 30 sec
-    ]);
-    const { container } = render(<StatsDashboard />);
-    const weeklyChart = container.querySelector('[data-testid="weeklyChart"]');
-    // Find the last barRow (current week)
-    const barRows = weeklyChart!.querySelectorAll('[class*="barRow"]');
-    const lastBar = barRows[barRows.length - 1];
+    // График показывает текущую неделю, поэтому фиксируем «сегодня» на дате записи
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-03-22T12:00:00'));
+    try {
+      vi.mocked(historyStorage.loadHistory).mockReturnValue([
+        makeRecord('2026-03-22', 1830), // 30 min 30 sec
+      ]);
+      const { container } = render(<StatsDashboard />);
+      const weeklyChart = container.querySelector('[data-testid="weeklyChart"]');
+      // Find the last barRow (current week)
+      const barRows = weeklyChart!.querySelectorAll('[class*="barRow"]');
+      const lastBar = barRows[barRows.length - 1];
 
-    fireEvent.mouseEnter(lastBar);
-    const tip = screen.getByRole('tooltip');
-    expect(tip.textContent).toContain('30 мин 30 с');
+      fireEvent.mouseEnter(lastBar);
+      const tip = screen.getByRole('tooltip');
+      expect(tip.textContent).toContain('30 мин 30 с');
 
-    fireEvent.mouseLeave(lastBar);
-    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      fireEvent.mouseLeave(lastBar);
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

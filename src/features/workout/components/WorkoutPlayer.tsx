@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router';
-import { Play, Pause, Square, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Check, Volume2, VolumeX, Maximize, Minimize } from 'lucide-react';
+import { Play, Pause, Square, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Check, Volume2, VolumeX, Maximize, Minimize, Loader2 } from 'lucide-react';
 import { useWorkoutStore } from '../store/workoutStore';
 import { usePlayerState, getReadingSeconds } from '../model/usePlayerState';
+import * as voiceCoach from '../model/voiceCoach';
 import type { Workout } from '../model/types';
 import { Button, IconButton } from '../../../shared/ui';
 import { pluralize } from '../../../shared/i18n/pluralize';
 import * as sound from '../../../shared/sound/SoundCue';
+import { useVoiceEngine } from '../../../shared/tts';
 import { upsertRecord } from '../../../shared/storage/historyStorage';
 import { useWakeLock } from '../../../shared/hooks/useWakeLock';
 import { COMPLETION_PHRASES } from './completionPhrases';
@@ -104,10 +106,30 @@ function PlayerView({ workout }: { workout: Workout }) {
   prevProgressRef.current = ringProgress;
 
   const [isMuted, setIsMuted] = useState(() => !sound.getSettings().enabled);
+  const voice = useVoiceEngine();
+  const speechPreparing = voice.settings.enabled && voice.preparingSpeech;
+
+  // Pre-synthesize workout commands and exercise descriptions when voice is enabled.
+  // Loading happens silently: until a phrase is ready the usual beeps play.
+  useEffect(() => {
+    if (!voice.settings.enabled) return;
+    void voiceCoach.prefetchWorkout(workout);
+  }, [
+    workout,
+    voice.settings.enabled,
+    voice.settings.voiceId,
+    voice.settings.speakCommands,
+    voice.settings.speakExercises,
+    voice.settings.rate,
+  ]);
 
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => {
-      sound.configure({ enabled: prev });
+      const nextEnabled = prev;
+      sound.configure({ enabled: nextEnabled });
+      if (!nextEnabled) {
+        voiceCoach.stopSpeech();
+      }
       return !prev;
     });
   }, []);
@@ -181,7 +203,7 @@ function PlayerView({ workout }: { workout: Workout }) {
               activeIndex !== null && i < activeIndex ? styles.exSegmentDone :
               activeIndex !== null && i === activeIndex ? styles.exSegmentActive : ''
             }`}
-            onClick={() => { sound.warmup(); actions.goToExercise(i); }}
+            onClick={() => { sound.warmup(); voiceCoach.warmupVoice(); actions.goToExercise(i); }}
           />
         ))}
       </div>
@@ -281,7 +303,22 @@ function PlayerView({ workout }: { workout: Workout }) {
         <IconButton size="lg" aria-label="Следующее упражнение" title="Следующее упражнение (Shift+→)" onClick={actions.nextExercise}><ChevronsRight size={24} fill="currentColor" /></IconButton>
       </div>
       <div className={styles.utilGroup}>
-        <IconButton size="lg" className={isMuted ? styles.ctrlMuted : undefined} aria-label={isMuted ? 'Включить звук' : 'Выключить звук'} title={isMuted ? 'Включить звук (M)' : 'Выключить звук (M)'} onClick={toggleMute}>{isMuted ? <VolumeX size={20} fill="currentColor" /> : <Volume2 size={20} fill="currentColor" />}</IconButton>
+        <IconButton
+          size="lg"
+          className={isMuted ? styles.ctrlMuted : undefined}
+          aria-label={isMuted ? 'Включить звук' : 'Выключить звук'}
+          aria-busy={speechPreparing || undefined}
+          title={speechPreparing ? 'Озвучка готовится… Выключить звук (M)' : isMuted ? 'Включить звук (M)' : 'Выключить звук (M)'}
+          onClick={toggleMute}
+        >
+          {isMuted ? (
+            <VolumeX size={20} fill="currentColor" />
+          ) : speechPreparing ? (
+            <Loader2 size={20} className={styles.speechSpin} aria-hidden="true" />
+          ) : (
+            <Volume2 size={20} fill="currentColor" />
+          )}
+        </IconButton>
         {canFullscreen && (
           <IconButton size="lg" aria-label={isFullscreen ? 'Выйти из полноэкранного режима' : 'Полноэкранный режим'} title={isFullscreen ? 'Выйти из полноэкранного режима (F)' : 'Полноэкранный режим (F)'} onClick={handleToggleFullscreen}>{isFullscreen ? <Minimize size={20} /> : <Maximize size={20} />}</IconButton>
         )}
@@ -339,9 +376,18 @@ function PlayerView({ workout }: { workout: Workout }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [actions, isFullscreen, handleToggleFullscreen, navigate, workout.id, toggleMute]);
 
+  // Название и описание синтезируются 1–3 секунды, пока голос молчит
+  const speechBadge = speechPreparing ? (
+    <div className={styles.speechBadge} role="status">
+      <Loader2 size={14} className={styles.speechSpin} aria-hidden="true" />
+      Озвучка готовится…
+    </div>
+  ) : null;
+
   if (state.phase === 'reading' || state.phase === 'countdown') {
     return (
       <div className={`${styles.stage} ${isFullscreen ? styles.fullscreen : ''}`}>
+        {speechBadge}
         {isFullscreen && (
           <button
             className={styles.fsExitBtn}
@@ -524,6 +570,7 @@ function PlayerView({ workout }: { workout: Workout }) {
   if (isFullscreen) {
     return (
       <div className={`${styles.stage} ${styles.fullscreen}`}>
+        {speechBadge}
         <button
           className={styles.fsExitBtn}
           onClick={handleToggleFullscreen}
@@ -592,6 +639,7 @@ function PlayerView({ workout }: { workout: Workout }) {
 
   return (
     <div className={styles.stage}>
+      {speechBadge}
       <div className={styles.player} style={phaseStyle}>
         {/* Header: name + description (fixed height area) */}
         <div className={styles.header}>
